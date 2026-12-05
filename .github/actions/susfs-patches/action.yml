@@ -280,3 +280,18 @@ runs:
         #    sed -i 's/getname_flags(filename, lookup_flags, NULL)/getname_flags(filename, lookup_flags)/g' fs/open.c
         #  fi
         #fi
+
+    - name: Show SUSFS rejects
+      if: failure()
+      shell: bash
+      run: |
+        find / -path '*/fs/stat.c.rej' 2>/dev/null | while read -r rej; do
+          src="${rej%.rej}"
+          root="${src%/fs/stat.c}"
+          echo "===== KERNEL VERSION"
+          head -n 5 "$root/Makefile"
+          echo "===== REJECTED HUNK"
+          cat "$rej"
+          echo "===== SOURCE, LINES 255-320"
+          sed -n '255,320p' "$src"
+        done
