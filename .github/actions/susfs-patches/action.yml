@@ -193,6 +193,17 @@ runs:
         python3 "${{ github.workspace }}/.github/scripts/susfs_restore_context.py" \
           "50_add_susfs_in_gki-${{ inputs.version }}.patch" "$PWD"
 
+    - name: Prepare vfs_statx for SUSFS patch (5.15 LTS)
+      shell: bash
+      run: |
+        python3 - <<'PY'
+        import re, subprocess
+        found = subprocess.run(['find', '/', '-path', '*/fs/stat.c', '-not', '-path', '/proc/*'],
+                               capture_output=True, text=True).stdout.splitlines()
+        pat = re.compile(r'(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)'
+                         r'\n*\tif \(error\)\n\t\tgoto out_path;\n\n*'
+                         r'(\tstat->mnt_id = real_mount)')
+
     - name: Apply Kernel SUSFS Patches
       shell: bash
       working-directory: ${{ github.workspace }}/kernel/common
@@ -281,17 +292,16 @@ runs:
         #  fi
         #fi
 
-    - name: Show SUSFS rejects
-      if: failure()
+    - name: Restore vfs_getattr error check
       shell: bash
       run: |
-        find / -path '*/fs/stat.c.rej' 2>/dev/null | while read -r rej; do
-          src="${rej%.rej}"
-          root="${src%/fs/stat.c}"
-          echo "===== KERNEL VERSION"
-          head -n 5 "$root/Makefile"
-          echo "===== REJECTED HUNK"
-          cat "$rej"
-          echo "===== SOURCE, LINES 255-320"
-          sed -n '255,320p' "$src"
-        done
+        python3 - <<'PY'
+        line = '\terror = vfs_getattr(&path, stat, request_mask, flags);\n'
+        check = '\tif (error)\n\t\tgoto out_path;\n'
+        for f in open('/tmp/statx_fix.list').read().split():
+            src = open(f).read()
+            start = src.index('static int vfs_statx(')
+            at = src.index(line, start) + len(line)
+            open(f, 'w').write(src[:at] + check + src[at:])
+            print('restored', f)
+        PY
