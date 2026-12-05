@@ -305,3 +305,15 @@ runs:
             open(f, 'w').write(src[:at] + check + src[at:])
             print('restored', f)
         PY
+        
+    - name: Show SUSFS rejects
+      if: failure()
+      shell: bash
+      working-directory: ${{ github.workspace }}/kernel/common
+      run: |
+        echo "===== SUSFS COMMIT"
+        git -C "${{ github.workspace }}/susfs4ksu" log --oneline -5
+        echo "===== REJECTED HUNK"
+        cat -A fs/stat.c.rej
+        echo "===== SOURCE"
+        sed -n '/^static int vfs_statx(/,/^}/p' fs/stat.c | cat -A
