@@ -193,21 +193,25 @@ runs:
         python3 "${{ github.workspace }}/.github/scripts/susfs_restore_context.py" \
           "50_add_susfs_in_gki-${{ inputs.version }}.patch" "$PWD"
 
-    - name: Prepare vfs_statx for SUSFS patch (5.15 LTS)
-      shell: bash
-      run: |
-        python3 - <<'PY'
-        import re, subprocess
-        found = subprocess.run(['find', '/', '-path', '*/fs/stat.c', '-not', '-path', '/proc/*'],
-                               capture_output=True, text=True).stdout.splitlines()
-        pat = re.compile(r'(\terror = vfs_getattr\(&path, stat, request_mask, flags\);\n)'
-                         r'\n*\tif \(error\)\n\t\tgoto out_path;\n\n*'
-                         r'(\tstat->mnt_id = real_mount)')
-
     - name: Apply Kernel SUSFS Patches
       shell: bash
       working-directory: ${{ github.workspace }}/kernel/common
       run: |
+        # STATFIX-V2
+        echo "STATFIX-V2: version=${{ inputs.version }}"
+        python3 - <<'PY'
+        src = open('fs/stat.c').read()
+        check = '\tif (error)\n\t\tgoto out_path;\n'
+        line = '\terror = vfs_getattr(&path, stat, request_mask, flags);\n'
+        old = line + check
+        if '${{ inputs.version }}' == 'android13-5.15' and src.count(old) == 1:
+            open('fs/stat.c', 'w').write(src.replace(old, line))
+            open('.statfix', 'w').close()
+            print('STATFIX-V2: prepared fs/stat.c')
+        else:
+            print('STATFIX-V2: nothing to prepare, matches =', src.count(old))
+        PY
+
         # android17-6.18: the SUS_MAP hook in show_smaps_rollup() is NOT in the
         # patch file. Google keeps reworking that loop (lock_ctx_mm + VMA_ITERATOR
         # in 6.18), so a context hunk applies with a 40-line offset on one
@@ -245,6 +249,17 @@ runs:
           # 6.18 enables -Wmissing-prototypes by default; the 6.12 source only
           # declares 19 of fs/susfs.c's ~40 non-static functions.
           python3 "${{ github.workspace }}/.github/scripts/susfs_618_prototypes.py" "$PWD"
+        fi
+
+        if [ -f .statfix ]; then
+        python3 - <<'PY'
+        src = open('fs/stat.c').read()
+        line = '\terror = vfs_getattr(&path, stat, request_mask, flags);\n'
+        at = src.index(line, src.index('static int vfs_statx(')) + len(line)
+        open('fs/stat.c', 'w').write(src[:at] + '\tif (error)\n\t\tgoto out_path;\n' + src[at:])
+        print('STATFIX-V2: restored error check')
+        PY
+        rm .statfix
         fi
 
         # The 5.10/5.15/6.1 SUSFS patches widen show_fdinfo() to a 3-argument
@@ -292,28 +307,10 @@ runs:
         #  fi
         #fi
 
-    - name: Restore vfs_getattr error check
-      shell: bash
-      run: |
-        python3 - <<'PY'
-        line = '\terror = vfs_getattr(&path, stat, request_mask, flags);\n'
-        check = '\tif (error)\n\t\tgoto out_path;\n'
-        for f in open('/tmp/statx_fix.list').read().split():
-            src = open(f).read()
-            start = src.index('static int vfs_statx(')
-            at = src.index(line, start) + len(line)
-            open(f, 'w').write(src[:at] + check + src[at:])
-            print('restored', f)
-        PY
-        
     - name: Show SUSFS rejects
       if: failure()
       shell: bash
       working-directory: ${{ github.workspace }}/kernel/common
       run: |
-        echo "===== SUSFS COMMIT"
-        git -C "${{ github.workspace }}/susfs4ksu" log --oneline -5
-        echo "===== REJECTED HUNK"
-        cat -A fs/stat.c.rej
-        echo "===== SOURCE"
+        cat -A fs/stat.c.rej || true
         sed -n '/^static int vfs_statx(/,/^}/p' fs/stat.c | cat -A
